@@ -243,7 +243,8 @@ function detail(){
  <div class="box rule"><h3>${icon('bot')}机器人回复规则 ${badge(i)}<small class="push">只读</small></h3><p>${explanation}</p><small>按已保存配置判断。如需调整，请前往 AstrBot → 机器人配置。</small></div>`
 }
 function dialog(title,body){
- $('popup').innerHTML=`<h3>${title}<button class="push" aria-label="关闭" onclick="$('popup').close()">${icon('close')}</button></h3>${body}`
+ const safeTitle=esc(String(title))
+ $('popup').innerHTML=`<h3>${safeTitle}<button class="push" aria-label="关闭" onclick="$('popup').close()">${icon('close')}</button></h3>${String(body)}`
  $('popup').showModal()
 }
 function confirmChange(title,message,action,callback,danger=false){
