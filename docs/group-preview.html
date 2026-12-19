@@ -244,7 +244,7 @@ function detail(){
 }
 function dialog(title,body){
  const safeTitle=esc(String(title))
- $('popup').innerHTML=`<h3>${safeTitle}<button class="push" aria-label="关闭" onclick="$('popup').close()">${icon('close')}</button></h3>${String(body)}`
+ $('popup').innerHTML=`<h3>${safeTitle}<button class="push" aria-label="关闭" onclick="$('popup').close()">${icon('close')}</button></h3>${body}`
  $('popup').showModal()
 }
 function confirmChange(title,message,action,callback,danger=false){
@@ -272,7 +272,8 @@ function edit(k){
    notify(k==='notice'?'群公告已发布':label+'已保存')
   }
   if(k!=='notice')return save()
-  dialog('群公告预览',`<p>${esc(v)}</p><div class="actions row"><button class="mini" id="revise">返回编辑</button><button class="primary" id="apply">发布</button></div>`)
+  dialog('群公告预览',`<p id="notice-preview"></p><div class="actions row"><button class="mini" id="revise">返回编辑</button><button class="primary" id="apply">发布</button></div>`)
+  $('notice-preview').textContent=v
   $('revise').onclick=()=>{edit(k);$('value').value=v}
   $('apply').onclick=save
  }
@@ -297,7 +298,7 @@ function qr(){
  dialog('群邀请二维码',`<div style="text-align:center"><p>${esc(state().name)}</p><svg style="width:165px;height:165px" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.4" fill="none"><path d="${paths.qr}"/></svg><p class="sub">样稿占位图，无法扫码入群</p></div>`)
 }
 function info(n){
-dialog(n?'账号管理':'数据概览',`<p style="margin:18px 0">${$('bot').selectedOptions[0].text} · 微信在线</p><p class="sub">${n?'登录和个人资料由账号管理维护。':'连接监控、消息统计和趋势由数据概览提供。'}本样稿仅演示群聊管理。</p>`)
+dialog(n?'账号管理':'数据概览',`<p style="margin:18px 0">${esc($('bot').selectedOptions[0].text)} · 微信在线</p><p class="sub">${n?'登录和个人资料由账号管理维护。':'连接监控、消息统计和趋势由数据概览提供。'}本样稿仅演示群聊管理。</p>`)
 }
 function matching(){
 return [[0,1,2,3,4,5,6],[7,8,2],[9,1]][bot].filter(i=>(state(i).name+state(i).remark+id(i)).toLowerCase().includes(query.toLowerCase().trim()))
