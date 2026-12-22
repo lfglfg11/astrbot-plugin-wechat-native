@@ -121,7 +121,7 @@ volumes:
   agent_wechat_native_scratch:
 ```
 
-[附件库](features.md#微信附件库)默认保存在 `/AstrBot/data/plugin_data/astrbot_plugin_wechat_native/attachments/`，随 `astrbot_data` 一起持久化和备份，无需额外挂载。升级时，如果已有附件库绑定了其他目录，请保留原挂载，并同时备份原目录和 AstrBot 数据。
+[附件库](features.md#微信附件库)固定保存在 `/AstrBot/data/plugin_data/astrbot_plugin_wechat_native/attachments/`，随 `astrbot_data` 一起持久化和备份，无需额外挂载。旧配置 `attachments_dir` 已失效。若曾绑定其他目录，升级前请备份原库和 AstrBot 数据。路径不匹配时插件会暂停附件读写，不会自动迁移或创建空库。恢复前需迁移完整实例目录并同步更新 Plugin KV 绑定路径，保留原库 ID。
 
 `astrbot_data` 保存 AstrBot 配置、会话及插件回执，`agent_wechat_native_data` 保存 Native 账号和登录状态；
 升级时保留它们。不要用 `docker compose down -v` 删除登录数据。

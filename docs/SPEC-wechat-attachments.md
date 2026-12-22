@@ -77,7 +77,7 @@ volumes:
   agent_wechat_native_scratch:
 ```
 
-`astrbot_data` 同时保存配置、会话、消息回执和附件库。已绑定其他目录的实例仍使用原路径，升级时保留原挂载。
+`astrbot_data` 同时保存配置、会话、消息回执和附件库。旧绑定与固定目录不一致时暂停附件读写，保留原库和绑定。
 
 ### 3.2 实例隔离、首次绑定与卷内布局
 
@@ -90,13 +90,13 @@ instance_key = hashlib.sha256(
 ```
 
 - **首次初始化 vs 重开已有库（Fail-Closed）**：
-  - **首次初始化**（Plugin KV 尚无该 `instance_key` 绑定记录）：若用户显式配置了 `attachments_dir`，则仅使用已存在的该路径（不可用直接报错）。实例空目录可初始化，已有库须先核验归属再绑定；若未自定义，使用 `StarTools.get_data_dir(PLUGIN_ID) / "attachments"`。初始化成功后生成 UUID `library_id` 写入 `library_meta`，并在 Plugin KV 中持久化绑定 `(resolved_path, library_id)`。
+  - **首次初始化**（Plugin KV 尚无该 `instance_key` 绑定记录）：固定使用 `StarTools.get_data_dir(PLUGIN_ID) / "attachments"`，忽略旧配置 `attachments_dir`。实例空目录可初始化，已有库须先核验归属再绑定。初始化成功后生成 UUID `library_id` 写入 `library_meta`，并在 Plugin KV 中持久化绑定 `(resolved_path, library_id)`。
   - **重开已有库**（Plugin KV 已存在绑定记录）：遇到路径不存在、卷变为只读、目录存在但缺失 `library.sqlite3`（如挂载丢失但宿主目录可写）、或 `library_meta.library_id` 与 Plugin KV 记录不一致时，**必须暂停所有附件读写操作并向面板与工具返回明确告警**，绝不静默回退至其他目录，也绝不在同路径下悄悄创建空库。
 
 卷内目录结构（严禁用用户文件名或中文目录名拼接磁盘路径）：
 
 ```text
-<attachments_dir>/
+data/plugin_data/astrbot_plugin_wechat_native/attachments/
 └── <instance_hash>/
     ├── instance.json              # 运维可读标识：bot_id / account_id / library_id / schema_version（不含凭据）
     ├── library.sqlite3            # 权限 0600，WAL，synchronous=FULL，foreign_keys=ON
@@ -371,7 +371,6 @@ Python 标准库内置 SQLite FTS5 的默认 `unicode61` 分词器不对中文�
 | 配置键 | 类型与默认 | 范围与说明 |
 | --- | --- | --- |
 | `enable_attachments` | `bool`，`False` | 启用附件库保存、检索与发送工具 |
-| `attachments_dir` | `string`，`""` | 留空时新库使用插件数据目录下的 `attachments/`，已有库沿用绑定路径。自定义目录须已存在且可写 |
 | `attachment_max_mb` | `int`，`100` | 单文件上限（MiB），有效范围 `1–100`。发送时取其与 Native `capabilities` 上限的最小值 |
 | `attachment_quota_mb` | `int`，`1024` | 单机器人实例去重总配额（MiB），有效范围 `50–102400` |
 | `attachment_group_cooldown_seconds` | `int`，`300` | 群聊同附件默认冷却秒数，有效范围 `0–86400` |

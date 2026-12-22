@@ -2,6 +2,13 @@ import pytest
 from conftest import module
 
 
+@pytest.fixture(autouse=True)
+def plugin_data_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        module("attachment_store").StarTools, "get_data_dir", lambda name: tmp_path / name
+    )
+
+
 class KV(dict):
     async def get_kv_data(self, key, default):
         return self.get(key, default)
@@ -23,7 +30,7 @@ def test_attachment_form_only_exposes_two_switches():
     robot = dict(server_url="http://localhost", account_id="a", token_file="t")
     cfg = config.NativeConfig.from_dict(dict(robot, enable_attachments=True))
     assert cfg.enable_attachments and not cfg.attachment_auto_describe
-    assert cfg.attachments_dir == "" and cfg.attachment_send_mode == "explicit"
+    assert cfg.attachment_send_mode == "explicit"
     assert (cfg.attachment_max_mb, cfg.attachment_quota_mb) == (100, 1024)
     assert cfg.attachment_group_cooldown_seconds == 300
     custom = config.NativeConfig.from_dict(
@@ -41,7 +48,6 @@ async def test_library(tmp_path):
             account_id="a",
             token_file="t",
             enable_attachments=True,
-            attachments_dir=str(tmp_path),
         )
     )
     kv = KV()
@@ -117,7 +123,7 @@ async def test_roundtrip(serve, tmp_path, revoke):
     )
     read = message(id="m2", serverId="902", body="发报价")
     ad, q, _, _ = await make_adapter(
-        serve, tmp_path, msg=save, attachments_dir=str(tmp_path), enable_attachments=True
+        serve, tmp_path, msg=save, enable_attachments=True
     )
     data = b"price"
     sha = hashlib.sha256(data).hexdigest()
@@ -305,7 +311,6 @@ async def test_panel(tmp_path, monkeypatch):
             saved_robot(
                 "https://native",
                 enable=True,
-                attachments_dir=str(tmp_path),
                 enable_attachments=True,
             )
         ]
@@ -334,7 +339,7 @@ async def test_web_upload_download(tmp_path, monkeypatch):
     from test_connection_view import plugin, saved_robot
     from test_own_profile import profile_api
 
-    cfg = dict(enable=True, attachments_dir=str(tmp_path), enable_attachments=True)
+    cfg = dict(enable=True, enable_attachments=True)
     obj, ctx = plugin(
         [saved_robot("http://localhost", **cfg), saved_robot("http://localhost", id="two", **cfg)]
     )
@@ -672,7 +677,6 @@ async def test_panel_targets(serve, tmp_path, monkeypatch):
                 await serve(handler),
                 enable=True,
                 enable_attachments=True,
-                attachments_dir=str(tmp_path),
             )
         ]
     )
@@ -749,7 +753,7 @@ async def test_upload_pending(serve, tmp_path, kind, quoted):
             quote=dict(type=49, appMessageType=kind, serverId="899", senderId="user"),
         )
     ad, event, _ = await tool_event(
-        serve, tmp_path, msg=trigger, enable_attachments=True, attachments_dir=str(tmp_path)
+        serve, tmp_path, msg=trigger, enable_attachments=True
     )
 
     async def handler(req):
@@ -777,7 +781,7 @@ async def test_private_video_retry_requires_new_quote(serve, tmp_path):
     trigger = message(body="刚刚修复了，再保存一下")
     video = message(id="video", serverId="899", type=43, body=None)
     ad, event, _ = await tool_event(
-        serve, tmp_path, msg=trigger, enable_attachments=True, attachments_dir=str(tmp_path)
+        serve, tmp_path, msg=trigger, enable_attachments=True
     )
     lookups = 0
 
@@ -935,7 +939,7 @@ async def test_send_library_media(serve, tmp_path, disable, ext, kind):
 
     data = {"png": VALID_PNG, "mp4": MP4, "wav": WAV}[ext]
     ad, event, raw = await tool_event(
-        serve, tmp_path, enable_attachments=True, attachments_dir=str(tmp_path)
+        serve, tmp_path, enable_attachments=True
     )
     uploads, sends = [], []
     try:
@@ -1012,7 +1016,7 @@ async def test_group_attachment_cooldown(serve, tmp_path, previous):
     from test_tool_policy import group_options
 
     ad, event, raw = await tool_event(
-        serve, tmp_path, **group_options(enable_attachments=True, attachments_dir=str(tmp_path))
+        serve, tmp_path, **group_options(enable_attachments=True)
     )
     try:
         kv = KV()
@@ -1068,8 +1072,6 @@ async def test_readable_pdf_quote_with_attachments(serve, tmp_path):
 
 
 async def test_attachment_default_and_existing_binding(tmp_path, monkeypatch):
-    from dataclasses import replace
-
     storage = module("attachment_store")
     cfg = module("config").NativeConfig.from_dict(
         dict(server_url="http://localhost", account_id="a", token_file="t", enable_attachments=True)
@@ -1079,9 +1081,49 @@ async def test_attachment_default_and_existing_binding(tmp_path, monkeypatch):
     kv = KV()
     store = await storage.library(kv, cfg, "new")
     assert store.root.parent == data / storage.PLUGIN_ID / "attachments"
-    old = await storage.library(kv, replace(cfg, attachments_dir=str(tmp_path)), "existing")
+    external = tmp_path / "external"
+    external.mkdir()
+    legacy = module("config").NativeConfig.from_dict(
+        dict(
+            server_url="http://localhost",
+            account_id="a",
+            token_file="t",
+            enable_attachments=True,
+            attachments_dir=str(external),
+        )
+    )
+    old = await storage.library(kv, legacy, "existing")
+    assert old.root.parent == store.root.parent
+    assert not list(external.iterdir())
     reopened = await storage.library(kv, cfg, "existing")
     assert (reopened.root, reopened.uid) == (old.root, old.uid)
+    binding = kv["attachments_" + old.root.name]
+    binding["path"] = str(external)
+    with pytest.raises(ValueError, match="附件库位置已改变"):
+        await storage.library(kv, cfg, "existing")
+    assert binding["path"] == str(external)
+
+
+async def test_attachment_directory_link(tmp_path):
+    storage = module("attachment_store")
+    cfg = module("config").NativeConfig.from_dict(
+        dict(server_url="http://localhost", account_id="a", token_file="t", enable_attachments=True)
+    )
+    external = tmp_path / "external"
+    external.mkdir()
+    base = tmp_path / storage.PLUGIN_ID / "attachments"
+    base.parent.mkdir(exist_ok=True)
+    import sys
+
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(external), str(base))
+    else:
+        base.symlink_to(external, target_is_directory=True)
+    with pytest.raises(ValueError, match="附件库路径"):
+        await storage.library(KV(), cfg, "new")
+    assert not list(external.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -1209,7 +1251,6 @@ async def test_save_chat_image_or_group_file(serve, tmp_path, case):
         tmp_path,
         trigger,
         enable_attachments=True,
-        attachments_dir=str(tmp_path),
         group_reply_style="plain",
         attachment_auto_describe=auto,
     )
@@ -1516,7 +1557,6 @@ async def test_archive_upgrade_and_preview_chunks(tmp_path):
             account_id="a",
             token_file="t",
             enable_attachments=True,
-            attachments_dir=str(tmp_path),
         )
     )
     kv = KV()
@@ -1670,7 +1710,7 @@ async def test_archive_empty_stem_filename_fallback(serve, tmp_path, kind, title
         body="保存",
     )
     ad, q, _, _ = await make_adapter(
-        serve, tmp_path, trigger, enable_attachments=True, attachments_dir=str(tmp_path)
+        serve, tmp_path, trigger, enable_attachments=True
     )
     kv = KV()
     plugin = object.__new__(module("main").WeChatNativePlugin)
@@ -1757,7 +1797,7 @@ async def test_save_chat_voice(serve, tmp_path, case):
     )
     if case == "recent_rejected":
         trigger = message(threadId=thread, body="保存刚才的语音")
-    opts = dict(enable_attachments=True, attachments_dir=str(tmp_path))
+    opts = dict(enable_attachments=True)
     if case == "too_large":
         opts["attachment_max_mb"] = 1
     ad, q, _, _ = await make_adapter(serve, tmp_path, trigger, **opts)

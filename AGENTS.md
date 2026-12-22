@@ -36,6 +36,8 @@ For flow and operational context, consult `docs/architecture.md` and `docs/opera
 
 ## Behavioral Constraints
 
+* Keep plugin-owned persistent files under `StarTools.get_data_dir(PLUGIN_ID)` (`data/plugin_data/<plugin_name>/`) for migration and auditing. Store attachment indexes and originals under `attachments/`. Derive paths from the plugin directory, reject link escapes, and use saved KV paths only to verify bindings. On mismatch, suspend attachment access and preserve the existing binding and files.
+
 * Preserve the journal's account/server/instance isolation, monotonic cursor, transactional message acceptance, recall tombstones, and crash recovery. A changed server identity must not silently reset the cursor.
 * Record mutation/send intent before submission. For an uncertain result, inspect the original idempotency key and receipt; preserve `needs_review` or `partial` instead of creating a fresh submission. Native `accepted` confirms acceptance, not final delivery to WeChat.
 * Recheck source and quoted-message identity and recall status at the send boundary, including after asynchronous media work. Propagate recalls to active events, pending media tasks, and summary snapshots.

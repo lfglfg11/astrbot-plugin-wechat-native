@@ -103,6 +103,12 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def _checked_path(path):
+    if path.resolve() != path:
+        raise ValueError("附件库路径不可重定向")
+    return path
+
+
 async def library(kv, cfg, bot):
     if not cfg.enable_attachments or not bot:
         raise ValueError("请先启用附件库")
@@ -110,15 +116,7 @@ async def library(kv, cfg, bot):
     name = "attachments_" + key
     async with _init.setdefault(key, asyncio.Lock()):
         binding = await kv.get_kv_data(name, None)
-        if cfg.attachments_dir:
-            base = Path(cfg.attachments_dir)
-            if not await asyncio.to_thread(base.is_dir):
-                raise ValueError("配置的附件目录不存在")
-        elif binding:
-            base = Path(binding["path"])
-        else:
-            base = StarTools.get_data_dir(PLUGIN_ID) / "attachments"
-        base = base.resolve()
+        base = StarTools.get_data_dir(PLUGIN_ID).resolve() / "attachments"
         if binding and binding["path"] != str(base):
             raise ValueError("附件库位置已改变")
         store = AttachmentStore(base / key, cfg)
@@ -174,6 +172,13 @@ class AttachmentStore:
 
     def open(self, binding, bot, account_id=None):
         with self.lock:
+            for path in (
+                self.db,
+                self.root / "tmp",
+                self.root / "blobs",
+                self.root / "instance.json",
+            ):
+                _checked_path(path)
             fresh = not self.db.exists()
             if fresh:
                 if binding or (self.root.exists() and any(self.root.iterdir())):
@@ -222,7 +227,7 @@ class AttachmentStore:
     def blob(self, h):
         if not re.fullmatch("[a-f0-9]{64}", h):
             raise ValueError
-        return self.root / "blobs" / h[:2] / h
+        return _checked_path(self.root / "blobs" / h[:2] / h)
 
     def stats(self, repair=False):
         with self.connect() as db:
@@ -232,6 +237,7 @@ class AttachmentStore:
                 refs[h] = n
                 logical += n
             for p in (self.root / "blobs").glob("*/*"):
+                _checked_path(p)
                 n = p.stat().st_size
                 if p.name not in refs:
                     if repair and time.time() - p.stat().st_mtime > 600:
@@ -305,7 +311,7 @@ class AttachmentStore:
     def staged(self, token):
         if not re.fullmatch("[a-f0-9]{32}", token):
             raise ValueError
-        p = self.root / "tmp" / token
+        p = _checked_path(self.root / "tmp" / token)
         if p not in _pending or time.time() - p.stat().st_mtime > 1800:
             raise ValueError("上传已失效")
         return p, _pending[p]

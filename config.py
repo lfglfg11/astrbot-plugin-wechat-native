@@ -61,7 +61,6 @@ DEFAULT_ENABLE_ATTACHMENTS: bool = False
 # 是否自动将非私有附件的文件名和内容片段交给默认模型生成描述。
 DEFAULT_ATTACHMENT_AUTO_DESCRIBE: bool = False
 # 留空时新库使用插件数据目录，已有库沿用绑定路径。
-DEFAULT_ATTACHMENTS_DIR: str = ""
 # 单文件上限（MiB，1–100），聊天收发还受 Native 上限约束。
 DEFAULT_ATTACHMENT_MAX_MB: int = 100
 # 每个机器人总配额（MiB，50–102400），含去重原件和暂存预留。
@@ -403,7 +402,6 @@ class NativeConfig:
     token_file: str = field(repr=False)
     enable_private_reply: bool = True
     enable_attachments: bool = DEFAULT_ENABLE_ATTACHMENTS
-    attachments_dir: str = DEFAULT_ATTACHMENTS_DIR
     attachment_max_mb: int = DEFAULT_ATTACHMENT_MAX_MB
     attachment_quota_mb: int = DEFAULT_ATTACHMENT_QUOTA_MB
     attachment_group_cooldown_seconds: int = DEFAULT_ATTACHMENT_GROUP_COOLDOWN_SECONDS
@@ -509,9 +507,6 @@ class NativeConfig:
             "proactive",
         ):
             raise ValueError("attachment_send_mode 无效")
-        path = data.get("attachments_dir", cls.attachments_dir)
-        if not isinstance(path, str) or (path and not Path(path).is_absolute()):
-            raise ValueError("attachments_dir 必须为绝对路径")
         for key, low, high in (
             ("attachment_max_mb", 1, 100),
             ("attachment_quota_mb", 50, 102400),
@@ -542,7 +537,6 @@ class NativeConfig:
             receive_albums=data.get("receive_albums", True),
             send_albums=data.get("send_albums", True),
             enable_attachments=data.get("enable_attachments", cls.enable_attachments),
-            attachments_dir=data.get("attachments_dir", cls.attachments_dir),
             attachment_max_mb=data.get("attachment_max_mb", cls.attachment_max_mb),
             attachment_quota_mb=data.get("attachment_quota_mb", cls.attachment_quota_mb),
             attachment_group_cooldown_seconds=data.get(
