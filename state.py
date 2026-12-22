@@ -234,6 +234,10 @@ class StateStore:
             CREATE TABLE IF NOT EXISTS checkpoint (id INTEGER PRIMARY KEY, cursor TEXT NOT NULL);
             INSERT OR IGNORE INTO checkpoint VALUES (1, '0');
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS loop_triggers (
+                account TEXT NOT NULL, thread TEXT NOT NULL, trigger_key BLOB NOT NULL,
+                first_seen REAL NOT NULL, PRIMARY KEY(account, thread, trigger_key));
+            CREATE INDEX IF NOT EXISTS loop_expiry ON loop_triggers(account, first_seen);
             CREATE TABLE IF NOT EXISTS cooldowns (
                 account TEXT NOT NULL, thread TEXT NOT NULL, until REAL NOT NULL,
                 PRIMARY KEY(account, thread));
@@ -665,12 +669,47 @@ class StateStore:
         ).fetchone()
         return row is None or (row[0] == thread and row[1] == server_id)
 
-    def set_cooldown(self, account: str, thread: str, until: float):
+    def record_loop_trigger(
+        self,
+        account: str,
+        thread: str,
+        key: bytes,
+        now: float,
+        window: int,
+        hard_limit: int,
+        until: float,
+    ) -> int | None:
+        """Return the new round count, or None for a segment or receipt replay."""
         with self.db:
-            self.db.execute("DELETE FROM cooldowns WHERE until<=?", (until - 600,))
             self.db.execute(
-                "INSERT OR REPLACE INTO cooldowns VALUES (?, ?, ?)", (account, thread, until)
+                "DELETE FROM loop_triggers WHERE account=? AND first_seen<=?",
+                (account, now - window),
             )
+            inserted = self.db.execute(
+                "INSERT OR IGNORE INTO loop_triggers VALUES (?, ?, ?, ?)",
+                (account, thread, key, now),
+            )
+            if not inserted.rowcount:
+                return None
+            count = self.db.execute(
+                "SELECT COUNT(*) FROM loop_triggers WHERE account=? AND thread=?",
+                (account, thread),
+            ).fetchone()[0]
+            if count >= hard_limit:
+                self._write_cooldown(account, thread, until, now)
+            return count
+
+    def set_cooldown(self, account: str, thread: str, until: float, *, now: float | None = None):
+        with self.db:
+            self._write_cooldown(account, thread, until, time.time() if now is None else now)
+
+    def _write_cooldown(self, account: str, thread: str, until: float, now: float):
+        # Keep the triggering round and the cooldown in the caller's transaction.
+        self.db.execute("DELETE FROM cooldowns WHERE until<=?", (now,))
+        self.db.execute("DELETE FROM loop_triggers WHERE account=? AND thread=?", (account, thread))
+        self.db.execute(
+            "INSERT OR REPLACE INTO cooldowns VALUES (?, ?, ?)", (account, thread, until)
+        )
 
     @property
     def server_id(self) -> str | None:

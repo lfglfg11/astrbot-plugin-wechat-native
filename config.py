@@ -71,6 +71,10 @@ DEFAULT_ATTACHMENT_GROUP_COOLDOWN_SECONDS: int = 300
 # explicit 仅在用户明确索取时发送，proactive 允许主动附送。
 DEFAULT_ATTACHMENT_SEND_MODE: str = "explicit"
 
+DEFAULT_LOOP_GUARD_WINDOW_SECONDS: int = 60
+DEFAULT_LOOP_GUARD_HARD_LIMIT: int = 8
+DEFAULT_LOOP_GUARD_COOLDOWN_SECONDS: int = 600
+
 # 新建机器人时 AstrBot 使用的配置模板，仅列出需要在表单展示的参数。
 DEFAULT_CONFIG: dict[str, object] = {
     "id": "wechat_native",
@@ -93,6 +97,9 @@ DEFAULT_CONFIG: dict[str, object] = {
     "enable_stickers": False,
     "allowed_users": [],
     "profile_management_mode": "disabled",
+    "loop_guard_window_seconds": DEFAULT_LOOP_GUARD_WINDOW_SECONDS,
+    "loop_guard_hard_limit": DEFAULT_LOOP_GUARD_HARD_LIMIT,
+    "loop_guard_cooldown_seconds": DEFAULT_LOOP_GUARD_COOLDOWN_SECONDS,
     "group_reply_mode": "mention",
     "group_reply_style": "mention",
     "enable_group_red_packet_reply": False,
@@ -224,8 +231,7 @@ CONFIG_METADATA: dict[str, dict[str, object]] = {
         "type": "bool",
         "description": "批量发送图片和视频",
         "hint": (
-            "Native 4.8+ 支持批量发送同一条消息中连续的图片和视频。"
-            "版本过旧或无法识别时逐项发送。"
+            "Native 4.8+ 支持批量发送同一条消息中连续的图片和视频。版本过旧或无法识别时逐项发送。"
         ),
     },
     "enable_attachments": {
@@ -305,6 +311,24 @@ CONFIG_METADATA: dict[str, dict[str, object]] = {
         "labels": ["关闭", "仅查看", "查看和修改"],
         "hint": "仅适用于管理员私聊。修改需配置 Admin Token，不影响 Dashboard 管理。",
     },
+    "loop_guard_window_seconds": {
+        "type": "int",
+        "description": "循环熔断统计窗口（秒）",
+        "hint": "10～3600，默认 60。按触发轮次去重，从首段发送起算，后续分段不续期。",
+    },
+    "loop_guard_hard_limit": {
+        "type": "int",
+        "description": "窗口内熔断阈值（轮）",
+        "hint": (
+            "2～100，默认 8。同一入站消息的分段回复只计一轮，无来源的发送逐条计数。"
+            "达到阈值后静默，连续 3 轮重复对话也会触发熔断。"
+        ),
+    },
+    "loop_guard_cooldown_seconds": {
+        "type": "int",
+        "description": "循环熔断冷却时间（秒）",
+        "hint": "30～86400，默认 600。触发熔断后，仅当前账号的该聊天暂停回复。",
+    },
     "group_reply_mode": {
         "type": "string",
         "description": "群聊触发模式",
@@ -362,6 +386,15 @@ CONFIG_METADATA: dict[str, dict[str, object]] = {
 }
 
 
+def _guard_int(value: object, default: int, low: int, high: int) -> int:
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return default
+    return min(high, max(low, value)) if type(value) is int else default
+
+
 @dataclass(frozen=True)
 class NativeConfig:
     api_url: str
@@ -403,6 +436,9 @@ class NativeConfig:
     summary_max_messages: int = 200
     summary_window_minutes: int = 60
     video_max_mb: int = DEFAULT_VIDEO_MAX_MB
+    loop_guard_window_seconds: int = DEFAULT_LOOP_GUARD_WINDOW_SECONDS
+    loop_guard_hard_limit: int = DEFAULT_LOOP_GUARD_HARD_LIMIT
+    loop_guard_cooldown_seconds: int = DEFAULT_LOOP_GUARD_COOLDOWN_SECONDS
 
     @classmethod
     def from_dict(cls, data: dict) -> "NativeConfig":
@@ -523,6 +559,15 @@ class NativeConfig:
             gif_sticker_compression=compression,
             enable_stickers=data.get("enable_stickers", False),
             profile_management_mode=profile_mode,
+            loop_guard_window_seconds=_guard_int(
+                data.get("loop_guard_window_seconds"), cls.loop_guard_window_seconds, 10, 3600
+            ),
+            loop_guard_hard_limit=_guard_int(
+                data.get("loop_guard_hard_limit"), cls.loop_guard_hard_limit, 2, 100
+            ),
+            loop_guard_cooldown_seconds=_guard_int(
+                data.get("loop_guard_cooldown_seconds"), cls.loop_guard_cooldown_seconds, 30, 86400
+            ),
             group_reply_mode=mode,
             group_reply_style=style,
             enable_group_red_packet_reply=data.get("enable_group_red_packet_reply", False),

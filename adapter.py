@@ -200,7 +200,13 @@ class WeChatNativeAdapter(Platform):
         self._events = weakref.WeakValueDictionary()
         self.attachment_candidates = {}
         self._send_lock = asyncio.Lock()
-        self.loop_guard = LoopGuard(self.state, cfg.account_id)
+        self.loop_guard = LoopGuard(
+            self.state,
+            cfg.account_id,
+            window=cfg.loop_guard_window_seconds,
+            hard_limit=cfg.loop_guard_hard_limit,
+            cooldown=cfg.loop_guard_cooldown_seconds,
+        )
         self.history = HistoryTools(self)
         self.actions = WeChatActions(self)
         self.friend_requests = FriendRequests(self)
@@ -402,9 +408,7 @@ class WeChatNativeAdapter(Platform):
         mentioned = has_real_mention(raw)
         addressed = is_group_addressed(raw, self.bot_self_id)
         if addressed and not is_link_card and isinstance(body, str):
-            stripped = (
-                re.sub(r"^(?:@[^\u2005\r\n]+\u2005[ \t]*)+", "", body) if mentioned else body
-            )
+            stripped = re.sub(r"^(?:@[^\u2005\r\n]+\u2005[ \t]*)+", "", body) if mentioned else body
             if is_summary_command(stripped):
                 return "text"
         if is_direct_voice:
@@ -1375,7 +1379,13 @@ class WeChatNativeAdapter(Platform):
             and raw.get("direction") == "incoming"
             and raw.get("senderId") != self.bot_self_id
         )
-        if self.loop_guard.blocked(thread):
+        if remaining := self.loop_guard.remaining(thread):
+            if received:
+                logger.info(
+                    "WeChat Native 熔断忽略入站：%s status=ignored remaining=%ss",
+                    self.loop_guard.log_context(thread),
+                    remaining,
+                )
             self.state.accept(
                 cursor, message_id, thread, raw.get("serverId"), "ignored", received=received
             )
@@ -1610,6 +1620,7 @@ class WeChatNativeAdapter(Platform):
         *,
         source=None,
         event=None,
+        loop_context=None,
         sticker=None,
         sticker_key=None,
     ) -> bool:
@@ -1628,6 +1639,7 @@ class WeChatNativeAdapter(Platform):
                     chain,
                     source=source,
                     event=event,
+                    loop_context=loop_context,
                     sticker=sticker,
                     sticker_key=sticker_key,
                 )
@@ -1639,6 +1651,7 @@ class WeChatNativeAdapter(Platform):
         *,
         source=None,
         event=None,
+        loop_context=None,
         red_packet: bool = False,
         sticker=None,
         sticker_key=None,
@@ -1699,6 +1712,13 @@ class WeChatNativeAdapter(Platform):
                 if self.client.closed:
                     raise ValueError("Native 客户端未连接，未提交发送")
                 message_id = source["id"] if source else None
+
+                # Session sends keep their own intents. Recheck attribution after async work.
+                def loop_trigger():
+                    if loop_context is not None:
+                        return self._session_trigger(*loop_context, thread)
+                    return message_id
+
                 auto_mention = False
                 if source:
                     source_status = self.state.message_status(message_id)
@@ -1934,10 +1954,15 @@ class WeChatNativeAdapter(Platform):
                         )
                     self.state.begin_send(key, message_id, thread)
 
+                    # A job may repeat accepted chunks after the event or window ends.
+                    counted = False
+
                     def record_voice_progress(chunks):
+                        nonlocal counted
                         self.state.record_voice_chunks(key, chunks)
-                        if any(chunk.get("state") == "accepted" for chunk in chunks):
-                            self.loop_guard.outgoing(thread, key, "", trigger=message_id)
+                        if not counted and any(c.get("state") == "accepted" for c in chunks):
+                            self.loop_guard.outgoing(thread, key, "", trigger=loop_trigger())
+                            counted = True
 
                     logger.debug(
                         "WeChat Native 开始发送回复：message=%s receipt_key=%s", message_id, key
@@ -2099,12 +2124,13 @@ class WeChatNativeAdapter(Platform):
                         raise
                     if sticker is None:
                         self.state.finish_send(key, "accepted", receipt["id"])
-                    self.loop_guard.outgoing(
-                        thread,
-                        key,
-                        part if isinstance(part, str) else "",
-                        trigger=message_id,
-                    )
+                    if not counted:
+                        self.loop_guard.outgoing(
+                            thread,
+                            key,
+                            part if isinstance(part, str) else "",
+                            trigger=loop_trigger(),
+                        )
                     if message_id:
                         self.state.mark_message(message_id, "replied")
                 return True
@@ -2191,11 +2217,46 @@ class WeChatNativeAdapter(Platform):
             source=source,
         )
 
+    def _session_trigger(self, event, session, thread):
+        if (
+            not isinstance(event, WeChatNativeEvent)
+            or not getattr(event, "_execution_active", False)
+            or event.adapter is not self
+            or event.get_platform_id() != self.meta().id
+            or event.unified_msg_origin != str(session)
+        ):
+            return None
+        message = event.message_obj
+        raw = message.raw_message
+        mid = message.message_id
+        if (
+            not isinstance(mid, str)
+            or not mid.strip()
+            or self._events.get(mid) is not event
+            or message.self_id != self.bot_self_id
+            or message.session_id != session.session_id
+            or message.type != session.message_type
+            or not isinstance(raw, dict)
+            or raw.get("id") != mid
+            or raw.get("accountId") != self.native_config.account_id
+            or raw.get("threadId") != thread
+            or raw.get("direction") != "incoming"
+            or raw.get("recall") is not None
+            or not self.state.message_matches(mid, thread, raw.get("serverId"))
+            or self.state.message_status(mid) not in {"queued", "replied", "no_reply"}
+        ):
+            return None
+        return mid
+
     async def send_by_session(self, session, message_chain):
+        from astrbot.core.platform.astr_message_event import current_message_event
+
         thread = session_target(session.session_id, self.native_config.account_id)
         if session.platform_id != self.meta().id:
             raise ValueError("会话不属于当前机器人实例")
-        if await self.send_chain(thread, message_chain):
+        event = current_message_event.get()
+        loop_context = (event, session) if self._session_trigger(event, session, thread) else None
+        if await self.send_chain(thread, message_chain, loop_context=loop_context):
             await super().send_by_session(session, message_chain)
 
     async def terminate(self):

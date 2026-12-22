@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import math
 import time
 import unicodedata
 from collections import OrderedDict, deque
@@ -9,15 +10,14 @@ from dataclasses import dataclass, field
 
 from astrbot.api import logger
 
-WINDOW = 60
-COOLDOWN = 600
+from .config import NativeConfig
+
 MAX_THREADS = 1024
 
 
 @dataclass
 class Trace:
     events: deque = field(default_factory=lambda: deque(maxlen=64))
-    responses: deque = field(default_factory=lambda: deque(maxlen=8))
 
 
 def fingerprint(text):
@@ -39,7 +39,17 @@ def similar(left, right, threshold):
 
 
 class LoopGuard:
-    def __init__(self, state, account, *, clock=time.time):
+    def __init__(
+        self,
+        state,
+        account,
+        *,
+        clock=time.time,
+        window: int = NativeConfig.loop_guard_window_seconds,
+        hard_limit: int = NativeConfig.loop_guard_hard_limit,
+        cooldown: int = NativeConfig.loop_guard_cooldown_seconds,
+    ):
+        self.window, self.hard_limit, self.cooldown = window, hard_limit, cooldown
         self.state, self.account, self.clock = state, account, clock
         self.traces = OrderedDict()
         # Fixed stripes bound lock storage even under a flood of new Thread IDs.
@@ -50,24 +60,43 @@ class LoopGuard:
         return self.locks[int.from_bytes(digest[:2]) % len(self.locks)]
 
     def blocked(self, thread):
-        return self.state.cooldown(self.account, thread) > self.clock()
+        return self.remaining(thread) > 0
 
     def _trace(self, thread):
         now = self.clock()
         trace = self.traces.pop(thread, Trace())
-        for rows in (trace.events, trace.responses):
-            while rows and rows[0][0] <= now - WINDOW:
-                rows.popleft()
+        while trace.events and trace.events[0][0] <= now - self.window:
+            trace.events.popleft()
         self.traces[thread] = trace
         while len(self.traces) > MAX_THREADS:
             self.traces.popitem(last=False)
         return trace
 
-    def trip(self, thread, rule):
-        self.state.set_cooldown(self.account, thread, self.clock() + COOLDOWN)
+    def log_context(self, thread):
+        account = hashlib.sha256(self.account.encode()).hexdigest()[:12]
+        chat = hashlib.sha256(f"{self.account}:{thread}".encode()).hexdigest()[:12]
+        return f"account={account} session={chat}"
+
+    def remaining(self, thread) -> int:
+        return max(0, math.ceil(self.state.cooldown(self.account, thread) - self.clock()))
+
+    def trip(self, thread, rule, count=0):
+        now = self.clock()
+        until = now + self.cooldown
+        self.state.set_cooldown(self.account, thread, until, now=now)
+        self._report_trip(thread, rule, count, until)
+
+    def _report_trip(self, thread, rule, count, until):
         self.traces.pop(thread, None)
-        digest = hashlib.sha256(f"{self.account}:{thread}".encode()).hexdigest()[:12]
-        logger.warning("WeChat Native 静默熔断：chat=%s rule=%s window=%s", digest, rule, WINDOW)
+        logger.warning(
+            "WeChat Native 静默熔断：%s rule=%s count=%s/%s window=%ss blocked_until=%s",
+            self.log_context(thread),
+            rule,
+            count,
+            3 if rule == "repeat_loop" else self.hard_limit,
+            self.window,
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(until)),
+        )
 
     def incoming(self, thread, message_id, text):
         trace = self._trace(thread)
@@ -77,14 +106,21 @@ class LoopGuard:
     def outgoing(self, thread, message_id, text, *, trigger=None):
         if self.blocked(thread):
             return
+        # Each proactive send has its own idempotency key, shared by receipt replays.
+        identity = f"in:{trigger}" if trigger else f"out:{message_id}"
+        key = hashlib.sha256(identity.encode()).digest()
+        now = self.clock()
+        until = now + self.cooldown
+        count = self.state.record_loop_trigger(
+            self.account, thread, key, now, self.window, self.hard_limit, until
+        )
+        if count is None:
+            return
+        if count >= self.hard_limit:
+            self._report_trip(thread, "hard_limit", count, until)
+            return
         trace = self._trace(thread)
-        if any(row[1] == message_id for row in trace.responses):
-            return
-        trace.responses.append((self.clock(), message_id))
-        trace.events.append((self.clock(), "out", message_id, fingerprint(text), trigger))
-        if len(trace.responses) >= 8:
-            self.trip(thread, "hard_limit")
-            return
+        trace.events.append((now, "out", message_id, fingerprint(text), trigger))
         rounds = list(trace.events)[-6:]
         if len(rounds) != 6 or [row[1] for row in rounds] != ["in", "out"] * 3:
             return
@@ -93,4 +129,4 @@ class LoopGuard:
         fast = all(0 <= rounds[i + 1][0] - rounds[i][0] <= 10 for i in (0, 2, 4))
         threshold = 0.7 if fast else 0.9
         if all(similar(rounds[i][3], rounds[i + 2][3], threshold) for i in range(4)):
-            self.trip(thread, "rapid_repeated_rounds" if fast else "repeated_rounds")
+            self.trip(thread, "repeat_loop", 3)
