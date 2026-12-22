@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.25 — 2026-12-23
+
+- Fix LoopGuard false circuit-breaking when a single incoming message triggers segmented replies via `Context.send_message()` or multi-part chains. Replies attributed to the same active, non-recalled incoming message now count as one round within the window while keeping independent send intents and receipts; proactive sends without a valid incoming trigger continue to count individually. (#46)
+- Count multi-chunk voice sends once on the first accepted chunk so repeated chunk polling or replays after event completion, recall, or window expiry do not recount. (#46)
+- Persist LoopGuard window triggers in SQLite (`loop_triggers` table and `loop_expiry` index), commit hard-limit tripping and cooldown writes atomically in a single transaction, and preserve 3-round repeated-conversation detection across segmented replies. (#46)
+- Add configurable LoopGuard settings to the robot form: `loop_guard_window_seconds` (10–3600, default 60), `loop_guard_hard_limit` (2–100, default 8), and `loop_guard_cooldown_seconds` (30–86400, default 600), along with hashed cooldown logs. (#46)
+
 ## 0.4.24 — 2026-12-22
 
 - Treat a direct quote of the bot's own message in a group chat as addressing the bot whenever `group_reply_mode` is not `disabled` and the group is allowed, provided mention metadata is known and no other member or `@all` is mentioned. Apply the same rule across group admission, AstrBot wake checks, quoted media handling, group summaries, and WeChat tool visibility.

@@ -30,7 +30,7 @@ desc: |
   详细配置与使用说明请参阅项目 README。
 
   欢迎访问作者网站 BlazorStudio，了解 Blazor 开源项目和应用案例。
-version: 0.4.24
+version: 0.4.25
 author: neozhu
 category: platform_adapter
 repo: https://github.com/neozhu/astrbot-plugin-wechat-native
